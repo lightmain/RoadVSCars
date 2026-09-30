@@ -2,6 +2,18 @@ class_name BasicAI
 extends Node
 
 const VehicleControlMath = preload("res://Scripts/Driving/vehicle_control.gd")
+const RacingLinePlannerMath = preload(
+	"res://Scripts/Driving/racing_line_planner.gd"
+)
+const PurePursuitControllerScript = preload(
+	"res://Scripts/Driving/pure_pursuit_controller.gd"
+)
+const FeedforwardFeedbackControllerScript = preload(
+	"res://Scripts/Driving/feedforward_feedback_controller.gd"
+)
+
+const CONTROLLER_PURE_PURSUIT: int = 0
+const CONTROLLER_FEEDFORWARD_FEEDBACK: int = 1
 
 @export_group("Path Tracking")
 @export var wheel_base: float = 3.3
@@ -11,6 +23,20 @@ const VehicleControlMath = preload("res://Scripts/Driving/vehicle_control.gd")
 @export var curvature_horizon: float = 200.0
 @export var target_lateral_offset: float = 0.0
 @export var target_longitudinal_offset: float = 0.0
+
+@export_group("Racing Line")
+@export var racing_line_enabled: bool = false
+@export var vehicle_half_width: float = 1.0
+@export var racing_line_safety_margin: float = 2.0
+@export var racing_line_max_offset_rate: float = 0.5
+@export var racing_line_curvature_threshold: float = 0.001
+@export var racing_line_update_interval: float = 0.1
+
+@export_group("Controller")
+@export_enum("Pure Pursuit", "Feedforward + Feedback")
+var controller_mode: int = CONTROLLER_PURE_PURSUIT
+@export var lateral_error_gain: float = 0.12
+@export var heading_error_gain: float = 1.0
 
 @export_group("Heading Recovery")
 @export_range(0.0, 180.0, 1.0) var heading_recovery_enter_degrees: float = 80.0
@@ -38,6 +64,13 @@ var _path_index: int = 0
 var _speed_integral: float = 0.0
 var _previous_speed_error: float = 0.0
 var _heading_recovery_active: bool = false
+var _racing_line_offset: float = 0.0
+var _racing_line_elapsed: float = INF
+var _racing_line_trajectory: Array[Dictionary] = []
+var _pure_pursuit_controller = PurePursuitControllerScript.new()
+var _feedforward_feedback_controller = (
+	FeedforwardFeedbackControllerScript.new()
+)
 
 
 func _ready() -> void:
@@ -77,33 +110,23 @@ func get_control(delta: float) -> Dictionary:
 		_path_distance + lookahead + target_longitudinal_offset,
 		_path_distance
 	)
-	var target: Dictionary = path.sample_at_distance(target_distance)
-	if not target["valid"]:
+	var target_speed := _calculate_target_speed(path)
+	var trajectory := _build_trajectory(
+		path,
+		dynamic_road.road_width,
+		target_distance,
+		target_speed,
+		delta
+	)
+	var target := _trajectory_sample_at_or_after(
+		trajectory,
+		target_distance
+	)
+	if target.is_empty():
 		_reset_speed_controller()
 		return neutral
 
-	var target_position: Vector3 = VehicleControlMath.offset_path_target(
-		target["position"],
-		target["tangent"],
-		target_lateral_offset
-	)
-	var local_target := vehicle.to_local(target_position)
-	var maximum_steer_angle := float(
-		vehicle.call(&"get_maximum_steer_angle")
-	)
-	var steering := VehicleControlMath.pure_pursuit_steering(
-		local_target,
-		wheel_base,
-		maximum_steer_angle
-	)
-	steering = VehicleControlMath.limit_steering_for_speed(
-		steering,
-		travel_speed,
-		wheel_base,
-		maximum_steer_angle,
-		maximum_lateral_acceleration
-	)
-	var target_speed := _calculate_target_speed(path)
+	var local_target := vehicle.to_local(target["position"])
 	var recovery := VehicleControlMath.heading_recovery_control(
 		local_target,
 		_heading_recovery_active,
@@ -117,25 +140,189 @@ func get_control(delta: float) -> Dictionary:
 		_reset_speed_controller()
 	_heading_recovery_active = next_recovery_active
 	if _heading_recovery_active:
-		steering = recovery["steering"]
 		target_speed = recovery["target_speed"]
+
 	var speed_error := target_speed - travel_speed
 	_update_speed_integral(speed_error, delta)
-	var longitudinal := VehicleControlMath.split_speed_control(
-		speed_error,
-		_speed_integral,
-		speed_kp,
-		speed_ki,
-		brake_gain
+	_set_trajectory_target_speed(trajectory, target_speed)
+	var maximum_steer_angle := float(
+		vehicle.call(&"get_maximum_steer_angle")
 	)
+	var current_line_point := _trajectory_sample_at_or_after(
+		trajectory,
+		_path_distance
+	)
+	var line_offset := 0.0
+	if not current_line_point.is_empty():
+		line_offset = current_line_point["lateral_offset"]
+		if racing_line_enabled:
+			_racing_line_offset = line_offset
+	var controller = _selected_controller()
+	var command: Dictionary = controller.calculate({
+		"trajectory": trajectory,
+		"target_s": target_distance,
+		"current_s": _path_distance,
+		"vehicle_position": vehicle.global_position,
+		"vehicle_forward": vehicle.global_transform.basis.z,
+		"local_target": local_target,
+		"speed": travel_speed,
+		"speed_integral": _speed_integral,
+		"wheel_base": wheel_base,
+		"max_steer_angle": maximum_steer_angle,
+		"max_lateral_accel": maximum_lateral_acceleration,
+		"speed_kp": speed_kp,
+		"speed_ki": speed_ki,
+		"brake_gain": brake_gain,
+		"lateral_error": projection["d"] - line_offset,
+		"heading_error": _signed_heading_error(
+			projection["tangent"],
+			vehicle.global_transform.basis.z
+		),
+	})
+	if _heading_recovery_active:
+		command["steering"] = recovery["steering"]
+	command["planned_lateral_offset"] = line_offset
+	return command
 
+
+func get_controller_id() -> StringName:
+	return _selected_controller().controller_id()
+
+
+func _build_trajectory(
+	path: RefCounted,
+	road_width: float,
+	target_distance: float,
+	target_speed: float,
+	delta: float
+) -> Array[Dictionary]:
+	if not racing_line_enabled:
+		_racing_line_trajectory.clear()
+		_racing_line_offset = 0.0
+		return _fixed_offset_trajectory(
+			path,
+			target_distance,
+			target_speed
+		)
+
+	_racing_line_elapsed += maxf(delta, 0.0)
+	var needs_update := (
+		_racing_line_trajectory.is_empty()
+		or _racing_line_elapsed >= maxf(racing_line_update_interval, 0.0)
+		or target_distance
+		> float(_racing_line_trajectory.back().get("s", 0.0))
+	)
+	if needs_update:
+		var samples: Array = path.get_samples_between(
+			_path_distance,
+			_path_distance + curvature_horizon
+		)
+		_racing_line_trajectory = RacingLinePlannerMath.plan(
+			samples,
+			maxf(road_width, 0.0) * 0.5,
+			vehicle_half_width,
+			racing_line_safety_margin,
+			_racing_line_offset,
+			racing_line_max_offset_rate,
+			racing_line_curvature_threshold,
+			target_speed
+		)
+		_racing_line_elapsed = 0.0
+	return _racing_line_trajectory
+
+
+func _fixed_offset_trajectory(
+	path: RefCounted,
+	target_distance: float,
+	target_speed: float
+) -> Array[Dictionary]:
+	var trajectory: Array[Dictionary] = []
+	var current: Dictionary = path.sample_at_distance(_path_distance)
+	var target: Dictionary = path.sample_at_distance(target_distance)
+	if not current["valid"] or not target["valid"]:
+		return trajectory
+	trajectory.append(_offset_trajectory_sample(
+		current,
+		target_lateral_offset,
+		target_speed
+	))
+	trajectory.append(_offset_trajectory_sample(
+		target,
+		target_lateral_offset,
+		target_speed
+	))
+	return trajectory
+
+
+func _offset_trajectory_sample(
+	sample: Dictionary,
+	lateral_offset: float,
+	target_speed: float
+) -> Dictionary:
 	return {
-		"throttle": longitudinal["throttle"],
-		"brake": longitudinal["brake"],
-		"steering": steering,
+		"position": VehicleControlMath.offset_path_target(
+			sample["position"],
+			sample["tangent"],
+			lateral_offset
+		),
+		"tangent": sample["tangent"],
+		"curvature": sample["curvature"],
+		"signed_curvature": sample["signed_curvature"],
+		"distance": sample["distance"],
+		"s": sample["distance"],
+		"lateral_offset": lateral_offset,
 		"target_speed": target_speed,
-		"path_distance": _path_distance,
 	}
+
+
+func _trajectory_sample_at_or_after(
+	trajectory: Array[Dictionary],
+	distance: float
+) -> Dictionary:
+	var fallback: Dictionary = {}
+	for point in trajectory:
+		fallback = point
+		if float(point["s"]) >= distance:
+			return point
+	return fallback
+
+
+func _set_trajectory_target_speed(
+	trajectory: Array[Dictionary],
+	target_speed: float
+) -> void:
+	for point in trajectory:
+		point["target_speed"] = target_speed
+
+
+func _selected_controller() -> RefCounted:
+	if controller_mode == CONTROLLER_FEEDFORWARD_FEEDBACK:
+		_feedforward_feedback_controller.lateral_error_gain = (
+			lateral_error_gain
+		)
+		_feedforward_feedback_controller.heading_error_gain = (
+			heading_error_gain
+		)
+		return _feedforward_feedback_controller
+	return _pure_pursuit_controller
+
+
+func _signed_heading_error(
+	path_tangent: Vector3,
+	vehicle_forward: Vector3
+) -> float:
+	var path_flat := Vector3(path_tangent.x, 0.0, path_tangent.z)
+	var vehicle_flat := Vector3(vehicle_forward.x, 0.0, vehicle_forward.z)
+	if path_flat.length_squared() <= 0.0001:
+		return 0.0
+	if vehicle_flat.length_squared() <= 0.0001:
+		return 0.0
+	path_flat = path_flat.normalized()
+	vehicle_flat = vehicle_flat.normalized()
+	return atan2(
+		path_flat.cross(vehicle_flat).dot(Vector3.UP),
+		path_flat.dot(vehicle_flat)
+	)
 
 
 func _calculate_target_speed(path: RefCounted) -> float:
@@ -195,4 +382,6 @@ func _neutral_control() -> Dictionary:
 		"steering": 0.0,
 		"target_speed": 0.0,
 		"path_distance": _path_distance,
+		"controller_id": get_controller_id(),
+		"planned_lateral_offset": 0.0,
 	}
