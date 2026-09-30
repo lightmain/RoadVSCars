@@ -60,6 +60,10 @@ Brake={
 ]
 }
 
+[physics]
+
+common/physics_ticks_per_second=120
+
 [rendering]
 
 anti_aliasing/quality/screen_space_aa=1

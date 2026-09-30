@@ -3,6 +3,11 @@ extends GdUnitTestSuite
 
 const DynamicRoadScript = preload("res://Scenes/Levels/dynamic_road.gd")
 const LevelScene = preload("res://Scenes/Levels/level.tscn")
+const RoadPathScript = preload("res://Scripts/Driving/road_path.gd")
+
+
+func test_project_runs_physics_at_120_ticks_per_second() -> void:
+	assert_int(Engine.physics_ticks_per_second).is_equal(120)
 
 
 func test_center_line_uses_nine_meter_dashes_and_six_meter_gaps() -> void:
@@ -81,3 +86,47 @@ func test_dynamic_road_root_has_identity_transform() -> void:
 	assert_vector(dynamic_road.position).is_equal(Vector3.ZERO)
 	assert_vector(dynamic_road.rotation).is_equal(Vector3.ZERO)
 	assert_vector(dynamic_road.scale).is_equal(Vector3.ONE)
+
+
+func test_visual_segments_and_collision_chunks_are_independent() -> void:
+	var road: DynamicRoad = auto_free(DynamicRoadScript.new())
+	var road_basis := Basis(
+		Vector3.LEFT,
+		Vector3.DOWN,
+		Vector3.BACK
+	)
+	road.road_width = 4.0
+	road.collision_segments_per_chunk = 2
+	road.road_path = RoadPathScript.new(2.0)
+	road.road_path.reset(Vector3.ZERO, Vector3.BACK)
+	road.segments.append({
+		"instance": null,
+		"position": Vector3.ZERO,
+		"basis": road_basis,
+		"pitch": 0.0,
+		"index": 0,
+		"path_distance": 0.0,
+		"road_distance": 0.0,
+	})
+	road._start_collision_chunk(
+		road._build_road_boundary(Vector3.ZERO, road_basis, 0.0)
+	)
+
+	road._create_road_segment(
+		Vector3(0.0, 0.0, 2.0),
+		road_basis,
+		0.0
+	)
+
+	var visual_segment := road.segments.back()["instance"] as Node3D
+	var collision_body := (
+		road.collision_chunks.back()["instance"] as StaticBody3D
+	)
+	var collision_shape := collision_body.get_node(
+		"RoadCollision"
+	) as CollisionShape3D
+	var shape := collision_shape.shape as ConcavePolygonShape3D
+	assert_bool(visual_segment is StaticBody3D).is_false()
+	assert_bool(visual_segment.has_node("RoadCollision")).is_false()
+	assert_bool(shape != null).is_true()
+	assert_int(shape.get_faces().size()).is_equal(6)
