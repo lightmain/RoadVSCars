@@ -3,6 +3,25 @@ extends GdUnitTestSuite
 
 const VehicleFleetScript = preload("res://Scenes/Levels/vehicle_fleet.gd")
 const LevelScene = preload("res://Scenes/Levels/level.tscn")
+const BasicVehicleScene = preload("res://Scenes/Entities/BasicVehicle.tscn")
+const DriveVehicleScript = preload(
+	"res://Scenes/Entities/drive_vehicle_3d.gd"
+)
+
+
+func test_basic_vehicle_satisfies_shared_drive_vehicle_contract() -> void:
+	var vehicle: Node = auto_free(BasicVehicleScene.instantiate())
+
+	assert_array(DriveVehicleScript.validate(vehicle)).is_empty()
+
+
+func test_shared_drive_vehicle_contract_rejects_plain_rigid_body() -> void:
+	var vehicle: Node = auto_free(RigidBody3D.new())
+	var errors: PackedStringArray = DriveVehicleScript.validate(vehicle)
+
+	assert_bool(errors.is_empty()).is_false()
+	assert_str("\n".join(errors)).contains("telemetry_updated")
+	assert_str("\n".join(errors)).contains("select_camera")
 
 
 func test_alive_index_traversal_skips_dead_slots_and_wraps() -> void:
