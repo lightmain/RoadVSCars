@@ -11,9 +11,13 @@ const PurePursuitControllerScript = preload(
 const FeedforwardFeedbackControllerScript = preload(
 	"res://Scripts/Driving/feedforward_feedback_controller.gd"
 )
+const MpcPathControllerScript = preload(
+	"res://Scripts/Driving/mpc_path_controller.gd"
+)
 
 const CONTROLLER_PURE_PURSUIT: int = 0
 const CONTROLLER_FEEDFORWARD_FEEDBACK: int = 1
+const CONTROLLER_MPC: int = 2
 
 @export_group("Path Tracking")
 @export var wheel_base: float = 3.3
@@ -33,10 +37,14 @@ const CONTROLLER_FEEDFORWARD_FEEDBACK: int = 1
 @export var racing_line_update_interval: float = 0.1
 
 @export_group("Controller")
-@export_enum("Pure Pursuit", "Feedforward + Feedback")
+@export_enum("Pure Pursuit", "Feedforward + Feedback", "MPC")
 var controller_mode: int = CONTROLLER_PURE_PURSUIT
 @export var lateral_error_gain: float = 0.12
 @export var heading_error_gain: float = 1.0
+@export_range(1, 12, 1) var mpc_horizon_steps: int = 6
+@export_range(1, 15, 1) var mpc_max_candidate_count: int = 15
+@export var mpc_prediction_step: float = 0.15
+@export_range(0.05, 1.0, 0.01) var mpc_update_interval: float = 0.1
 
 @export_group("Heading Recovery")
 @export_range(0.0, 180.0, 1.0) var heading_recovery_enter_degrees: float = 80.0
@@ -71,6 +79,7 @@ var _pure_pursuit_controller = PurePursuitControllerScript.new()
 var _feedforward_feedback_controller = (
 	FeedforwardFeedbackControllerScript.new()
 )
+var _mpc_controller = MpcPathControllerScript.new()
 
 
 func _ready() -> void:
@@ -153,8 +162,13 @@ func get_control(delta: float) -> Dictionary:
 		_path_distance
 	)
 	var line_offset := 0.0
+	var tracking_tangent: Vector3 = projection["tangent"]
 	if not current_line_point.is_empty():
 		line_offset = current_line_point["lateral_offset"]
+		tracking_tangent = current_line_point.get(
+			"tangent",
+			tracking_tangent
+		)
 		if racing_line_enabled:
 			_racing_line_offset = line_offset
 	var controller = _selected_controller()
@@ -175,9 +189,16 @@ func get_control(delta: float) -> Dictionary:
 		"brake_gain": brake_gain,
 		"lateral_error": projection["d"] - line_offset,
 		"heading_error": _signed_heading_error(
-			projection["tangent"],
+			tracking_tangent,
 			vehicle.global_transform.basis.z
 		),
+		"road_offset_limit": maxf(
+			dynamic_road.road_width * 0.5
+			- vehicle_half_width
+			- racing_line_safety_margin,
+			0.0
+		),
+		"delta": delta,
 	})
 	if _heading_recovery_active:
 		command["steering"] = recovery["steering"]
@@ -217,6 +238,16 @@ func _build_trajectory(
 			_path_distance,
 			_path_distance + curvature_horizon
 		)
+		var current_sample: Dictionary = path.sample_at_distance(
+			_path_distance
+		)
+		while (
+			not samples.is_empty()
+			and float(samples.front()["distance"]) <= _path_distance
+		):
+			samples.pop_front()
+		if current_sample["valid"]:
+			samples.push_front(current_sample)
 		_racing_line_trajectory = RacingLinePlannerMath.plan(
 			samples,
 			maxf(road_width, 0.0) * 0.5,
@@ -266,6 +297,7 @@ func _offset_trajectory_sample(
 			lateral_offset
 		),
 		"tangent": sample["tangent"],
+		"road_tangent": sample["tangent"],
 		"curvature": sample["curvature"],
 		"signed_curvature": sample["signed_curvature"],
 		"distance": sample["distance"],
@@ -304,6 +336,12 @@ func _selected_controller() -> RefCounted:
 			heading_error_gain
 		)
 		return _feedforward_feedback_controller
+	if controller_mode == CONTROLLER_MPC:
+		_mpc_controller.horizon_steps = mpc_horizon_steps
+		_mpc_controller.max_candidate_count = mpc_max_candidate_count
+		_mpc_controller.prediction_step = mpc_prediction_step
+		_mpc_controller.update_interval = mpc_update_interval
+		return _mpc_controller
 	return _pure_pursuit_controller
 
 

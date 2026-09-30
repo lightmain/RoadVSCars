@@ -7,7 +7,12 @@ const PurePursuitController = preload(
 const FeedforwardFeedbackController = preload(
 	"res://Scripts/Driving/feedforward_feedback_controller.gd"
 )
+const MpcPathController = preload(
+	"res://Scripts/Driving/mpc_path_controller.gd"
+)
 const BasicAIScript = preload("res://Scenes/Entities/basic_ai.gd")
+const BasicVehicleScene = preload("res://Scenes/Entities/BasicVehicle.tscn")
+const DynamicRoadScript = preload("res://Scenes/Levels/dynamic_road.gd")
 const RoadPathScript = preload("res://Scripts/Driving/road_path.gd")
 
 
@@ -117,6 +122,8 @@ func test_basic_ai_exposes_explicit_controller_selection() -> void:
 	assert_str(ai.get_controller_id()).is_equal("pure_pursuit")
 	ai.controller_mode = ai.CONTROLLER_FEEDFORWARD_FEEDBACK
 	assert_str(ai.get_controller_id()).is_equal("feedforward_feedback")
+	ai.controller_mode = ai.CONTROLLER_MPC
+	assert_str(ai.get_controller_id()).is_equal("mpc")
 
 
 func test_racing_line_mode_replaces_the_fixed_lateral_offset() -> void:
@@ -150,12 +157,53 @@ func test_racing_line_mode_replaces_the_fixed_lateral_offset() -> void:
 		0.0,
 		0.001
 	)
+	assert_vector(fixed_line.back()["road_tangent"]).is_equal_approx(
+		Vector3.BACK,
+		Vector3.ONE * 0.001
+	)
+
+
+func test_feedback_heading_uses_the_active_racing_line_tangent() -> void:
+	var vehicle: BasicVehicle = auto_free(BasicVehicleScene.instantiate())
+	var road: DynamicRoad = auto_free(DynamicRoadScript.new())
+	var path = RoadPathScript.new(2.0)
+	path.reset(Vector3.ZERO, Vector3.BACK)
+	path.append_control_point(Vector3(0.0, 0.0, 30.0), Vector3.BACK)
+	road.road_path = path
+	road.road_width = 40.0
+	vehicle.dynamic_road = road
+	add_child(vehicle)
+	vehicle.set_physics_process(false)
+	var ai: BasicAI = vehicle.ai
+	var line_tangent := Vector3(1.0, 0.0, 1.0).normalized()
+	ai.controller_mode = ai.CONTROLLER_FEEDFORWARD_FEEDBACK
+	ai.racing_line_enabled = true
+	ai.minimum_lookahead = 10.0
+	ai.maximum_lookahead = 10.0
+	ai.wheel_base = 0.0
+	ai.lateral_error_gain = 0.0
+	ai.heading_error_gain = 1.0
+	ai._racing_line_elapsed = 0.0
+	ai._racing_line_trajectory = [
+		_trajectory_point(0.0, Vector3.ZERO, line_tangent),
+		_trajectory_point(
+			10.0,
+			Vector3(10.0, 0.0, 10.0),
+			line_tangent
+		),
+	]
+
+	var command: Dictionary = ai.get_control(0.016)
+
+	assert_float(command["steering"]).is_less(0.0)
 
 
 func _controllers() -> Array:
+	var mpc = MpcPathController.new()
 	return [
 		PurePursuitController.new(),
 		FeedforwardFeedbackController.new(),
+		mpc,
 	]
 
 
@@ -179,13 +227,19 @@ func _controller_input() -> Dictionary:
 		"brake_gain": 1.2,
 		"lateral_error": 0.0,
 		"heading_error": 0.0,
+		"delta": 1.0,
 	}
 
 
-func _trajectory_point(distance: float, position: Vector3) -> Dictionary:
+func _trajectory_point(
+	distance: float,
+	position: Vector3,
+	tangent: Vector3 = Vector3.BACK
+) -> Dictionary:
 	return {
 		"position": position,
-		"tangent": Vector3.BACK,
+		"tangent": tangent,
+		"road_tangent": Vector3.BACK,
 		"curvature": 0.0,
 		"signed_curvature": 0.0,
 		"distance": distance,
