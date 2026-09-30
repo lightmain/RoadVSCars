@@ -2,6 +2,7 @@ class_name VehicleBenchmarkScenarios
 extends RefCounted
 
 const ROAD_START := Vector3(0.0, 0.0, 25.0)
+const ROAD_FORWARD := Vector3(0.0, 0.0, 1.0)
 const DEFAULT_SCENARIO: StringName = &"high_speed_straight"
 const IDS: Array[StringName] = [
 	&"high_speed_straight",
@@ -95,8 +96,8 @@ static func get_scenario(
 static func road_pose(scenario: Dictionary, distance_m: float) -> Dictionary:
 	var distance := maxf(distance_m, 0.0)
 	var route: StringName = StringName(scenario.get("route", "straight"))
-	var position := ROAD_START + Vector3.FORWARD * distance
-	var tangent := Vector3.FORWARD
+	var position := ROAD_START + ROAD_FORWARD * distance
+	var tangent := ROAD_FORWARD
 
 	match route:
 		&"sustained_curve":

@@ -91,6 +91,17 @@ func test_every_route_starts_at_the_existing_road_boundary() -> void:
 		)
 
 
+func test_straight_route_uses_project_positive_z_forward_convention() -> void:
+	var scenario := Scenarios.get_scenario(&"high_speed_straight")
+	var pose: Dictionary = Scenarios.road_pose(scenario, 100.0)
+
+	assert_vector(pose["position"]).is_equal_approx(
+		Vector3(0.0, 0.0, 125.0),
+		Vector3.ONE * 0.000001
+	)
+	assert_vector(pose["tangent"]).is_equal(Vector3(0.0, 0.0, 1.0))
+
+
 func test_end_reason_uses_only_explicit_scenario_state() -> void:
 	var scenario := Scenarios.get_scenario(&"s_curve")
 	var end_time: float = scenario["warmup_s"] + scenario["measurement_s"]
