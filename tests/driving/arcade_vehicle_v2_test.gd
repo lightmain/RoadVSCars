@@ -32,6 +32,9 @@ func test_scene_has_valid_profile_and_four_configured_wheel_probes() -> void:
 
 	assert_bool(profile != null).is_true()
 	assert_array(VehicleProfileValidator.validate(profile)).is_empty()
+	assert_float(
+		vehicle.call(&"get_maximum_steer_angle")
+	).is_equal_approx(profile.max_steer_angle, 0.0001)
 	assert_int(probes.size()).is_equal(4)
 
 	var wheel_quadrants: Array[Vector2] = []

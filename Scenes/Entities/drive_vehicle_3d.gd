@@ -13,6 +13,7 @@ const REQUIRED_METHODS: Array[StringName] = [
 	&"select_camera",
 	&"release_camera",
 	&"configure_variant",
+	&"get_maximum_steer_angle",
 ]
 const REQUIRED_SIGNALS: Array[StringName] = [
 	&"telemetry_updated",

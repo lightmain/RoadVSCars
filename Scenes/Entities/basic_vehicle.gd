@@ -323,6 +323,10 @@ func get_target_speed() -> float:
 	return dynamic_road.camera.get_navigation_target_speed()
 
 
+func get_maximum_steer_angle() -> float:
+	return MAX_STEER
+
+
 func select_camera(camera_mode: StringName) -> void:
 	if camera_mode not in [CAMERA_ROAD, CAMERA_CHASE, CAMERA_OBSERVER]:
 		push_warning("BasicVehicle: Unknown camera mode '%s'." % camera_mode)

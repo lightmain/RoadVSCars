@@ -13,6 +13,9 @@ func test_basic_vehicle_satisfies_shared_drive_vehicle_contract() -> void:
 	var vehicle: Node = auto_free(BasicVehicleScene.instantiate())
 
 	assert_array(DriveVehicleScript.validate(vehicle)).is_empty()
+	assert_float(
+		vehicle.call(&"get_maximum_steer_angle")
+	).is_equal_approx(vehicle.MAX_STEER, 0.0001)
 
 
 func test_shared_drive_vehicle_contract_rejects_plain_rigid_body() -> void:

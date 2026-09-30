@@ -294,6 +294,10 @@ func _check_camera_switch() -> void:
 	reverse_camera.current = not use_forward_camera
 
 
+func get_maximum_steer_angle() -> float:
+	return profile.max_steer_angle if profile else 0.0
+
+
 func select_camera(camera_mode: StringName) -> void:
 	if camera_mode not in [CAMERA_ROAD, CAMERA_CHASE, CAMERA_OBSERVER]:
 		push_warning(
