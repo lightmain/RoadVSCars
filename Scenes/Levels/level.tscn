@@ -55,7 +55,6 @@ material_override = ExtResource("6_starting_road")
 mesh = SubResource("BoxMesh_7x7pb")
 
 [node name="DynamicRoad" type="Node3D" parent="Environment" unique_id=282903026 node_paths=PackedStringArray("camera")]
-transform = Transform3D(0.9899701, -0.14090094, 0.010304945, 0.1393587, 0.9619449, -0.23503467, 0.023203796, 0.23411337, 0.9719324, 0, 0, 0)
 script = ExtResource("1_7x7pb")
 camera = NodePath("../../Camera3D")
 road_material = ExtResource("2_lkqqh")
@@ -72,7 +71,7 @@ fov = 65.5775
 script = ExtResource("3_yjxcc")
 dynamic_road = NodePath("../Environment/DynamicRoad")
 backward_speed_start = 20.0
-backward_acceleration = 0.2
+backward_acceleration = 1.0
 temporary_slow_deceleration = 10.0
 max_pitch_angle = 40.0
 min_pitch_angle = -25.0

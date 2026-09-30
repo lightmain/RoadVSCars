@@ -70,3 +70,14 @@ func test_level_uses_one_full_width_shader_surface() -> void:
 		dynamic_road.road_width,
 		0.001
 	)
+
+
+func test_dynamic_road_root_has_identity_transform() -> void:
+	var level: Node3D = auto_free(LevelScene.instantiate())
+	var dynamic_road: DynamicRoad = level.get_node(
+		"Environment/DynamicRoad"
+	)
+
+	assert_vector(dynamic_road.position).is_equal(Vector3.ZERO)
+	assert_vector(dynamic_road.rotation).is_equal(Vector3.ZERO)
+	assert_vector(dynamic_road.scale).is_equal(Vector3.ONE)

@@ -4,6 +4,8 @@
 /reports/
 .DS_Store
 *.uid
+/.dbg/
+/.tmp-home-*/
 
 # Exported builds and editor recovery files
 /*.exe
