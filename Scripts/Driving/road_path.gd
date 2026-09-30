@@ -81,7 +81,7 @@ func project(position: Vector3, hint_index: int = 0) -> Dictionary:
 	if _samples.is_empty():
 		return _invalid_result()
 	if _samples.size() == 1:
-		return _sample_result(_samples.front(), _samples.front()["position"])
+		return _single_sample_projection(_samples.front(), position)
 
 	var start := _local_index_for_global_hint(hint_index)
 	start = maxi(start - 1, 0)
@@ -110,11 +110,32 @@ func project(position: Vector3, hint_index: int = 0) -> Dictionary:
 				weight,
 				segment
 			)
+			var road_distance := lerpf(
+				first["distance"],
+				second["distance"],
+				weight
+			)
 			best_result = {
 				"valid": true,
 				"position": projected,
 				"tangent": projected_tangent,
-				"distance": lerpf(first["distance"], second["distance"], weight),
+				"curvature": lerpf(
+					first["curvature"],
+					second["curvature"],
+					weight
+				),
+				"signed_curvature": lerpf(
+					first["signed_curvature"],
+					second["signed_curvature"],
+					weight
+				),
+				"distance": road_distance,
+				"s": road_distance,
+				"d": _signed_lateral_offset(
+					position,
+					projected,
+					projected_tangent
+				),
 				"segment_index": first["index"],
 			}
 
@@ -147,7 +168,14 @@ func sample_at_distance(distance: float) -> Dictionary:
 			"position": first["position"].lerp(second["position"], weight),
 			"tangent": tangent,
 			"curvature": lerpf(first["curvature"], second["curvature"], weight),
+			"signed_curvature": lerpf(
+				first["signed_curvature"],
+				second["signed_curvature"],
+				weight
+			),
 			"distance": distance,
+			"s": distance,
+			"d": 0.0,
 			"index": first["index"],
 		}
 
@@ -182,6 +210,7 @@ func get_curvature_profile_between(
 		profile.append({
 			"distance": sample["distance"],
 			"curvature": sample["curvature"],
+			"signed_curvature": sample["signed_curvature"],
 		})
 	return profile
 
@@ -193,17 +222,22 @@ func prune_before_distance(distance: float) -> void:
 
 func _append_sample(position: Vector3, tangent: Vector3) -> void:
 	var safe_tangent := _safe_tangent(tangent, Vector3.FORWARD)
-	var curvature := 0.0
+	var signed_curvature := 0.0
 	var cumulative_distance := 0.0
 	if not _samples.is_empty():
 		var previous: Dictionary = _samples.back()
 		cumulative_distance = previous["distance"] + _sample_spacing
-		curvature = _horizontal_curvature(previous["tangent"], safe_tangent, _sample_spacing)
+		signed_curvature = _horizontal_signed_curvature(
+			previous["tangent"],
+			safe_tangent,
+			_sample_spacing
+		)
 
 	_samples.append({
 		"position": position,
 		"tangent": safe_tangent,
-		"curvature": curvature,
+		"curvature": absf(signed_curvature),
+		"signed_curvature": signed_curvature,
 		"distance": cumulative_distance,
 		"index": _next_index,
 	})
@@ -223,9 +257,23 @@ func _sample_result(sample: Dictionary, position: Vector3) -> Dictionary:
 		"position": position,
 		"tangent": sample["tangent"],
 		"curvature": sample["curvature"],
+		"signed_curvature": sample["signed_curvature"],
 		"distance": sample["distance"],
+		"s": sample["distance"],
+		"d": 0.0,
 		"index": sample["index"],
 	}
+
+
+func _single_sample_projection(sample: Dictionary, query: Vector3) -> Dictionary:
+	var result := _sample_result(sample, sample["position"])
+	result["d"] = _signed_lateral_offset(
+		query,
+		sample["position"],
+		sample["tangent"]
+	)
+	result["segment_index"] = sample["index"]
+	return result
 
 
 func _invalid_result() -> Dictionary:
@@ -234,7 +282,10 @@ func _invalid_result() -> Dictionary:
 		"position": Vector3.ZERO,
 		"tangent": Vector3.FORWARD,
 		"curvature": 0.0,
+		"signed_curvature": 0.0,
 		"distance": 0.0,
+		"s": 0.0,
+		"d": 0.0,
 		"index": -1,
 		"segment_index": -1,
 	}
@@ -258,14 +309,36 @@ func _interpolate_tangent(
 	return _safe_tangent(blended, fallback)
 
 
-func _horizontal_curvature(from: Vector3, to: Vector3, distance: float) -> float:
+func _horizontal_signed_curvature(
+	from: Vector3,
+	to: Vector3,
+	distance: float
+) -> float:
 	var from_flat := Vector3(from.x, 0.0, from.z)
 	var to_flat := Vector3(to.x, 0.0, to.z)
 	if from_flat.length_squared() <= MIN_SEGMENT_LENGTH * MIN_SEGMENT_LENGTH:
 		return 0.0
 	if to_flat.length_squared() <= MIN_SEGMENT_LENGTH * MIN_SEGMENT_LENGTH:
 		return 0.0
-	return absf(from_flat.normalized().angle_to(to_flat.normalized())) / maxf(
+	from_flat = from_flat.normalized()
+	to_flat = to_flat.normalized()
+	var signed_angle := atan2(
+		from_flat.cross(to_flat).dot(Vector3.UP),
+		from_flat.dot(to_flat)
+	)
+	return signed_angle / maxf(
 		distance,
 		MIN_SPACING
 	)
+
+
+func _signed_lateral_offset(
+	position: Vector3,
+	road_position: Vector3,
+	tangent: Vector3
+) -> float:
+	# +d and +curvature both point toward road right; forward remains local +Z.
+	var road_right := Vector3.UP.cross(tangent)
+	if road_right.length_squared() <= MIN_SEGMENT_LENGTH * MIN_SEGMENT_LENGTH:
+		return 0.0
+	return (position - road_position).dot(road_right.normalized())
