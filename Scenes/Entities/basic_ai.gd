@@ -31,7 +31,7 @@ const VehicleControlMath = preload("res://Scripts/Driving/vehicle_control.gd")
 @export var brake_gain: float = 1.4
 @export var speed_deadband: float = 0.25
 
-@onready var vehicle: BasicVehicle = get_parent()
+@onready var vehicle: RigidBody3D = get_parent() as RigidBody3D
 
 var _path_distance: float = 0.0
 var _path_index: int = 0
@@ -41,17 +41,20 @@ var _heading_recovery_active: bool = false
 
 
 func _ready() -> void:
-	if not vehicle:
-		push_error("BasicAI: Vehicle parent not found.")
+	if not vehicle or not vehicle.has_method(&"get_maximum_steer_angle"):
+		push_error("BasicAI: Compatible vehicle parent not found.")
 		set_physics_process(false)
 
 
 func get_control(delta: float) -> Dictionary:
 	var neutral := _neutral_control()
-	if not vehicle or not vehicle.dynamic_road:
+	if not vehicle:
+		return neutral
+	var dynamic_road := vehicle.get(&"dynamic_road") as DynamicRoad
+	if not dynamic_road:
 		return neutral
 
-	var path: RefCounted = vehicle.dynamic_road.get_road_path()
+	var path: RefCounted = dynamic_road.get_road_path()
 	if not path or path.get_sample_count() < 2:
 		_reset_speed_controller()
 		return neutral
@@ -85,16 +88,19 @@ func get_control(delta: float) -> Dictionary:
 		target_lateral_offset
 	)
 	var local_target := vehicle.to_local(target_position)
+	var maximum_steer_angle := float(
+		vehicle.call(&"get_maximum_steer_angle")
+	)
 	var steering := VehicleControlMath.pure_pursuit_steering(
 		local_target,
 		wheel_base,
-		vehicle.MAX_STEER
+		maximum_steer_angle
 	)
 	steering = VehicleControlMath.limit_steering_for_speed(
 		steering,
 		travel_speed,
 		wheel_base,
-		vehicle.MAX_STEER,
+		maximum_steer_angle,
 		maximum_lateral_acceleration
 	)
 	var target_speed := _calculate_target_speed(path)

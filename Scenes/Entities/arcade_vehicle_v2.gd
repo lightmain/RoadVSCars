@@ -12,6 +12,9 @@ signal telemetry_updated(
 const ArcadeMath = preload(
 	"res://Scripts/Driving/arcade_vehicle_math.gd"
 )
+const VehicleControlMath = preload(
+	"res://Scripts/Driving/vehicle_control.gd"
+)
 const ProfileValidator = preload(
 	"res://Scripts/Driving/vehicle_profile_validator.gd"
 )
@@ -36,10 +39,18 @@ const LATERAL_VELOCITY_RESPONSE: float = 4.0
 @export_group("Camera")
 @export var camera_lerp_speed: float = 20.0
 
+@export_group("Off-road Cleanup")
+@export var off_road_despawn_enabled: bool = true
+@export_range(0.0, 5.0, 0.05) var off_road_check_interval: float = 0.25
+@export_range(0.0, 10.0, 0.1) var off_road_grace_time: float = 1.0
+@export_range(0.0, 20.0, 0.5) var off_road_lateral_margin: float = 5.0
+@export_range(0.0, 50.0, 0.5) var off_road_vertical_drop: float = 6.0
+
 @onready var camera_pivot: Node3D = $CameraPivot
 @onready var camera_3d: Camera3D = $CameraPivot/Camera3D
 @onready var reverse_camera: Camera3D = $CameraPivot/ReverseCamera
 @onready var observer_camera: Camera3D = $ObserverCamera
+@onready var ai: BasicAI = $BasicAI
 @onready var wheel_probes: Array[ArcadeWheelProbe] = [
 	$FrontLeft,
 	$FrontRight,
@@ -56,6 +67,9 @@ var _steering_angle: float = 0.0
 var _throttle_command: float = 0.0
 var _steering_command: float = 0.0
 var _brake_command: float = 0.0
+var _off_road_check_elapsed: float = 0.0
+var _off_road_elapsed: float = 0.0
+var _off_road_path_index: int = 0
 
 
 func _ready() -> void:
@@ -74,6 +88,7 @@ func _ready() -> void:
 	_look_at_target = global_position
 	for probe in wheel_probes:
 		probe.configure(profile)
+	ai.wheel_base = profile.wheel_base_m
 
 	if observer_camera_enabled:
 		select_camera(CAMERA_OBSERVER)
@@ -91,11 +106,20 @@ func _process(_delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if profile == null or delta <= 0.0:
 		return
+	if _despawn_if_off_road(delta):
+		return
 	if manual_control:
 		set_control_command(
 			Input.get_axis("Backward", "Forward"),
 			Input.get_axis("Turn left", "Turn right"),
 			1.0 if Input.is_action_pressed("Brake") else 0.0
+		)
+	else:
+		var command: Dictionary = ai.get_control(delta)
+		set_control_command(
+			command["throttle"],
+			command["steering"],
+			command["brake"]
 		)
 
 	_steering_angle = ArcadeMath.steering_angle(
@@ -113,6 +137,61 @@ func _physics_process(delta: float) -> void:
 	_apply_body_forces()
 	_update_chase_camera(delta)
 	_emit_telemetry()
+
+
+func _despawn_if_off_road(delta: float) -> bool:
+	if not off_road_despawn_enabled or not dynamic_road:
+		_off_road_check_elapsed = 0.0
+		_off_road_elapsed = 0.0
+		return false
+
+	_off_road_check_elapsed += maxf(delta, 0.0)
+	if _off_road_check_elapsed < maxf(off_road_check_interval, 0.0):
+		return false
+
+	var sample_duration := _off_road_check_elapsed
+	_off_road_check_elapsed = 0.0
+	var path: RefCounted = dynamic_road.get_road_path()
+	if not path or path.get_sample_count() == 0:
+		_off_road_elapsed = 0.0
+		return false
+
+	var projection: Dictionary = path.project(
+		global_position,
+		_off_road_path_index
+	)
+	if not projection["valid"]:
+		_off_road_elapsed = 0.0
+		return false
+	_off_road_path_index = projection.get(
+		"segment_index",
+		projection.get("index", _off_road_path_index)
+	)
+
+	var is_outside := VehicleControlMath.is_outside_road_bounds(
+		global_position,
+		projection["position"],
+		projection["tangent"],
+		dynamic_road.road_width,
+		off_road_lateral_margin,
+		off_road_vertical_drop
+	)
+	if not is_outside:
+		_off_road_elapsed = 0.0
+		return false
+
+	_off_road_elapsed += sample_duration
+	if _off_road_elapsed < maxf(off_road_grace_time, 0.0):
+		return false
+
+	if (
+		interface_enabled
+		and dynamic_road.camera
+		and (camera_3d.current or reverse_camera.current or observer_camera.current)
+	):
+		dynamic_road.camera.make_current()
+	queue_free()
+	return true
 
 
 func set_control_command(
@@ -345,6 +424,32 @@ func configure_variant(variant: Dictionary) -> void:
 	_apply_body_color(
 		get_node("CabinMesh") as MeshInstance3D,
 		body_color.lightened(0.18)
+	)
+	var variant_ai := get_node("BasicAI") as BasicAI
+	variant_ai.maximum_speed = variant.get(
+		"maximum_speed",
+		variant_ai.maximum_speed
+	)
+	variant_ai.maximum_lateral_acceleration = variant.get(
+		"maximum_lateral_acceleration",
+		variant_ai.maximum_lateral_acceleration
+	)
+	variant_ai.lookahead_time = variant.get(
+		"lookahead_time",
+		variant_ai.lookahead_time
+	)
+	variant_ai.speed_kp = variant.get("speed_kp", variant_ai.speed_kp)
+	variant_ai.brake_gain = variant.get(
+		"brake_gain",
+		variant_ai.brake_gain
+	)
+	variant_ai.target_lateral_offset = variant.get(
+		"target_lateral_offset",
+		0.0
+	)
+	variant_ai.target_longitudinal_offset = variant.get(
+		"target_longitudinal_offset",
+		0.0
 	)
 
 
