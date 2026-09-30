@@ -6,6 +6,8 @@ const REQUIRED_PROPERTIES: Array[StringName] = [
 	&"dynamic_road",
 	&"interface_enabled",
 	&"manual_control",
+	&"third_camera_available",
+	&"observer_camera_enabled",
 ]
 const REQUIRED_METHODS: Array[StringName] = [
 	&"select_camera",

@@ -29,7 +29,7 @@ const FLEET_STATUS_CAPACITY: int = 20
 @onready var _fleet_status_grid: GridContainer = \
 	$FleetStatus/MarginContainer/VBoxContainer/StatusGrid
 
-var _observed_vehicle: BasicVehicle
+var _observed_vehicle: RigidBody3D
 var _observed_vehicle_index: int = -1
 var _fleet_alive_states: Array[bool] = []
 var _fleet_status_labels: Array[Label] = []
@@ -101,24 +101,31 @@ func _bind_vehicle_fleet() -> void:
 
 func _on_observed_vehicle_changed(
 	index: int,
-	vehicle: BasicVehicle
+	vehicle: RigidBody3D
 ) -> void:
 	if vehicle == _observed_vehicle and index == _observed_vehicle_index:
 		return
+	var telemetry_callback := Callable(
+		self,
+		"_on_vehicle_telemetry_updated"
+	)
 	if (
 		is_instance_valid(_observed_vehicle)
-		and _observed_vehicle.telemetry_updated.is_connected(
-			_on_vehicle_telemetry_updated
+		and _observed_vehicle.is_connected(
+			&"telemetry_updated",
+			telemetry_callback
 		)
 	):
-		_observed_vehicle.telemetry_updated.disconnect(
-			_on_vehicle_telemetry_updated
+		_observed_vehicle.disconnect(
+			&"telemetry_updated",
+			telemetry_callback
 		)
 	_observed_vehicle = vehicle
 	_observed_vehicle_index = index
 	if is_instance_valid(_observed_vehicle):
-		_observed_vehicle.telemetry_updated.connect(
-			_on_vehicle_telemetry_updated
+		_observed_vehicle.connect(
+			&"telemetry_updated",
+			telemetry_callback
 		)
 	for status_index in _fleet_status_labels.size():
 		_set_vehicle_status(

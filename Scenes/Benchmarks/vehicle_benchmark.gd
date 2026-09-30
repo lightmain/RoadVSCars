@@ -148,7 +148,7 @@ func _initialize_level() -> void:
 	_road_camera.set_process(false)
 	_dynamic_road.set_process(false)
 	_road_camera.backward_speed = float(_scenario["target_speed_mps"])
-	_vehicle = fleet.primary_vehicle
+	_vehicle = fleet.primary_vehicle as BasicVehicle
 	if not is_instance_valid(_vehicle):
 		push_error("VehicleBenchmarkRunner: benchmark vehicle was not created.")
 		_vehicle_alive = false

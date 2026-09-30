@@ -1,10 +1,13 @@
 class_name VehicleFleet
 extends Node3D
 
-signal primary_vehicle_available(vehicle: BasicVehicle)
+signal primary_vehicle_available(vehicle: RigidBody3D)
 signal vehicle_liveness_changed(index: int, alive: bool)
-signal observed_vehicle_changed(index: int, vehicle: BasicVehicle)
+signal observed_vehicle_changed(index: int, vehicle: RigidBody3D)
 
+const DriveVehicleContract = preload(
+	"res://Scenes/Entities/drive_vehicle_3d.gd"
+)
 const ROAD_COLLISION_LAYER: int = 1
 const VEHICLE_COLLISION_LAYER: int = 2
 const VEHICLE_COLLISION_MASK: int = (
@@ -28,11 +31,11 @@ const CAMERA_OBSERVER: StringName = &"observer"
 @export_range(0.0, 20.0, 0.5) var target_longitudinal_radius: float = 4.0
 @export_range(0.0, 20.0, 0.5) var target_road_edge_margin: float = 3.0
 
-var primary_vehicle: BasicVehicle
-var observed_vehicle: BasicVehicle
+var primary_vehicle: RigidBody3D
+var observed_vehicle: RigidBody3D
 var observed_vehicle_index: int = -1
 var _vehicle_alive_states: Array[bool] = []
-var _vehicles: Array[BasicVehicle] = []
+var _vehicles: Array[RigidBody3D] = []
 var _camera_mode: StringName = CAMERA_CHASE
 var _observation_random := RandomNumberGenerator.new()
 
@@ -126,14 +129,14 @@ func select_camera_mode(camera_mode: StringName) -> void:
 		return
 	_camera_mode = camera_mode
 	if is_instance_valid(observed_vehicle):
-		observed_vehicle.select_camera(camera_mode)
+		observed_vehicle.call(&"select_camera", camera_mode)
 	elif dynamic_road and dynamic_road.camera:
 		dynamic_road.camera.make_current()
 
 
 func _activate_observed_camera() -> void:
 	if is_instance_valid(observed_vehicle):
-		observed_vehicle.select_camera(_camera_mode)
+		observed_vehicle.call(&"select_camera", _camera_mode)
 
 
 func _select_random_alive_vehicle() -> void:
@@ -163,19 +166,19 @@ func _set_observed_vehicle(index: int) -> void:
 		return
 
 	if is_instance_valid(observed_vehicle):
-		observed_vehicle.interface_enabled = false
-		observed_vehicle.release_camera()
+		observed_vehicle.set(&"interface_enabled", false)
+		observed_vehicle.call(&"release_camera")
 	observed_vehicle_index = index
 	observed_vehicle = _vehicles[index]
-	observed_vehicle.interface_enabled = true
-	observed_vehicle.select_camera(_camera_mode)
+	observed_vehicle.set(&"interface_enabled", true)
+	observed_vehicle.call(&"select_camera", _camera_mode)
 	observed_vehicle_changed.emit(observed_vehicle_index, observed_vehicle)
 
 
 func _clear_observed_vehicle() -> void:
 	if is_instance_valid(observed_vehicle):
-		observed_vehicle.interface_enabled = false
-		observed_vehicle.release_camera()
+		observed_vehicle.set(&"interface_enabled", false)
+		observed_vehicle.call(&"release_camera")
 	observed_vehicle = null
 	observed_vehicle_index = -1
 	if dynamic_road and dynamic_road.camera:
@@ -246,21 +249,33 @@ static func safe_lateral_target_radius(
 
 
 func _spawn_vehicle(index: int, variant: Dictionary) -> void:
-	var vehicle := vehicle_scene.instantiate() as BasicVehicle
-	if not vehicle:
-		push_error("VehicleFleet: Vehicle scene root must be BasicVehicle.")
+	var instance := vehicle_scene.instantiate()
+	if not instance is RigidBody3D:
+		push_error("VehicleFleet: Vehicle scene root must inherit RigidBody3D.")
+		instance.free()
+		return
+	var vehicle := instance as RigidBody3D
+	var contract_errors: PackedStringArray = DriveVehicleContract.validate(
+		vehicle
+	)
+	if not contract_errors.is_empty():
+		push_error(
+			"VehicleFleet: Vehicle does not satisfy drive contract: %s"
+			% ", ".join(contract_errors)
+		)
+		vehicle.free()
 		return
 
 	vehicle.name = "Vehicle%02d" % (index + 1)
 	vehicle.position = variant["spawn_offset"]
-	vehicle.dynamic_road = dynamic_road
+	vehicle.set(&"dynamic_road", dynamic_road)
 	vehicle.collision_layer = VEHICLE_COLLISION_LAYER
 	vehicle.collision_mask = VEHICLE_COLLISION_MASK
-	vehicle.interface_enabled = false
-	vehicle.third_camera_available = false
-	vehicle.observer_camera_enabled = false
-	vehicle.log_maximum_deceleration = index == 0
-	vehicle.configure_variant(variant)
+	vehicle.set(&"interface_enabled", false)
+	vehicle.set(&"third_camera_available", false)
+	vehicle.set(&"observer_camera_enabled", false)
+	variant["diagnostics_enabled"] = index == 0
+	vehicle.call(&"configure_variant", variant)
 	add_child(vehicle)
 	_vehicles[index] = vehicle
 	_vehicle_alive_states[index] = true

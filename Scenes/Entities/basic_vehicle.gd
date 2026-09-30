@@ -360,6 +360,10 @@ func _disable_vehicle_cameras() -> void:
 
 
 func configure_variant(variant: Dictionary) -> void:
+	log_maximum_deceleration = variant.get(
+		"diagnostics_enabled",
+		log_maximum_deceleration
+	)
 	var body_color: Color = variant["color"]
 	_apply_body_color($CarBodyMesh, body_color)
 	_apply_body_color($CarBodyMesh2, body_color.lightened(0.18))
