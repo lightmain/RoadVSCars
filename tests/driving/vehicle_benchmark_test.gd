@@ -38,6 +38,9 @@ func test_scenario_ids_and_recording_windows_are_fixed() -> void:
 		Scenarios.get_scenario(&"high_speed_straight")["measurement_s"]
 	).is_equal_approx(60.0, 0.001)
 	assert_float(
+		Scenarios.get_scenario(&"high_speed_straight")["warmup_s"]
+	).is_equal_approx(20.0, 0.001)
+	assert_float(
 		Scenarios.get_scenario(&"dynamic_road_long_run")["measurement_s"]
 	).is_equal_approx(120.0, 0.001)
 
