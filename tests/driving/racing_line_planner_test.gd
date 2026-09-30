@@ -202,12 +202,79 @@ func test_planned_samples_follow_the_shared_trajectory_contract() -> void:
 	for point in line:
 		assert_bool(point.has("position")).is_true()
 		assert_bool(point.has("tangent")).is_true()
+		assert_bool(point.has("road_tangent")).is_true()
 		assert_bool(point.has("curvature")).is_true()
 		assert_bool(point.has("signed_curvature")).is_true()
 		assert_bool(point.has("distance")).is_true()
 		assert_bool(point.has("s")).is_true()
 		assert_bool(point.has("lateral_offset")).is_true()
 		assert_float(point["target_speed"]).is_equal_approx(30.0, 0.001)
+
+
+func test_planned_geometry_uses_offset_positions_not_centerline_tangents() -> void:
+	var samples := _samples_for_curvatures([
+		0.0,
+		0.02,
+		0.1,
+		0.02,
+		0.0,
+	])
+
+	var line: Array = RacingLinePlanner.plan(
+		samples,
+		10.0,
+		1.0,
+		2.0,
+		0.0,
+		10.0
+	)
+
+	assert_float(line[1]["tangent"].distance_to(Vector3.BACK)).is_greater(
+		0.1
+	)
+	assert_vector(line[1]["road_tangent"]).is_equal_approx(
+		Vector3.BACK,
+		Vector3.ONE * 0.001
+	)
+	assert_bool(is_finite(line[2]["signed_curvature"])).is_true()
+
+
+func test_planned_curvature_uses_offset_path_distance() -> void:
+	var samples := _samples_for_curvatures([
+		0.0,
+		0.02,
+		0.1,
+		0.02,
+		0.0,
+	])
+	var line: Array = RacingLinePlanner.plan(
+		samples,
+		10.0,
+		1.0,
+		2.0,
+		0.0,
+		10.0
+	)
+	var from_tangent: Vector3 = line[1]["tangent"]
+	var to_tangent: Vector3 = line[2]["tangent"]
+	var from_flat := Vector3(from_tangent.x, 0.0, from_tangent.z).normalized()
+	var to_flat := Vector3(to_tangent.x, 0.0, to_tangent.z).normalized()
+	var position_delta: Vector3 = (
+		line[2]["position"] - line[1]["position"]
+	)
+	var horizontal_distance := Vector2(
+		position_delta.x,
+		position_delta.z
+	).length()
+	var expected_curvature := atan2(
+		from_flat.cross(to_flat).dot(Vector3.UP),
+		from_flat.dot(to_flat)
+	) / horizontal_distance
+
+	assert_float(line[2]["signed_curvature"]).is_equal_approx(
+		expected_curvature,
+		0.0001
+	)
 
 
 func _samples_for_curvatures(

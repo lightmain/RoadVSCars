@@ -163,12 +163,18 @@ BasicVehicle（原生基线）       ArcadeVehicleV2（自定义力）
 {
 	"position": Vector3.ZERO,
 	"tangent": Vector3.FORWARD,
+	"road_tangent": Vector3.FORWARD,
 	"curvature": 0.0,
+	"signed_curvature": 0.0,
 	"distance": 0.0,
+	"s": 0.0,
 	"lateral_offset": 0.0,
 	"target_speed": 0.0,
 }
 ```
+
+`tangent` 描述最终规划轨迹方向，`road_tangent` 保留对应道路中心线方向；
+道路边界计算必须使用后者。
 
 控制器统一输出转向 `[-1, 1]`、油门 `[0, 1]`、刹车 `[0, 1]`。油门和
 刹车不能同时为正；命令还应提供目标速度与控制器标识，供遥测使用。

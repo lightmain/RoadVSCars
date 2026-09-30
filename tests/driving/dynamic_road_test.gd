@@ -88,6 +88,23 @@ func test_dynamic_road_root_has_identity_transform() -> void:
 	assert_vector(dynamic_road.scale).is_equal(Vector3.ONE)
 
 
+func test_runtime_path_tangent_matches_camera_travel_direction() -> void:
+	var level: Node3D = auto_free(LevelScene.instantiate())
+	add_child(level)
+	var dynamic_road: DynamicRoad = level.get_node(
+		"Environment/DynamicRoad"
+	)
+	var road_camera: Camera3D = level.get_node("Camera3D")
+	var first_sample: Dictionary = (
+		dynamic_road.get_road_path().sample_at_distance(0.0)
+	)
+
+	assert_vector(first_sample["tangent"]).is_equal_approx(
+		road_camera.global_basis.z.normalized(),
+		Vector3.ONE * 0.001
+	)
+
+
 func test_visual_segments_and_collision_chunks_are_independent() -> void:
 	var road: DynamicRoad = auto_free(DynamicRoadScript.new())
 	var road_basis := Basis(

@@ -222,10 +222,7 @@ func _capture_sample() -> Dictionary:
 	)
 
 	var road_tangent: Vector3 = projection["tangent"]
-	var lateral_axis := road_tangent.cross(Vector3.UP).normalized()
-	var lateral_error: float = (
-		_vehicle.global_position - projection["position"]
-	).dot(lateral_axis)
+	var lateral_error: float = projection["d"]
 	var vehicle_forward := _vehicle.global_basis.z.normalized()
 	var heading_error := road_tangent.signed_angle_to(
 		vehicle_forward,

@@ -225,7 +225,7 @@ static func build_variants(
 			"speed_kp": 0.09 + secondary_profile * 0.015,
 			"brake_gain": 1.1 + profile * 0.12,
 			"target_lateral_offset": (
-				-signf(spawn_lateral_offset)
+				signf(spawn_lateral_offset)
 				* random.randf_range(0.0, lateral_radius)
 			),
 			"target_longitudinal_offset": random.randf_range(

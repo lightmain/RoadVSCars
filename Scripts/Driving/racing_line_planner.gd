@@ -59,6 +59,7 @@ static func plan(
 			safe_target_speed
 		))
 		previous_distance = distance
+	_recalculate_trajectory_geometry(trajectory)
 	return trajectory
 
 
@@ -186,6 +187,7 @@ static func _trajectory_sample(
 	return {
 		"position": position,
 		"tangent": tangent,
+		"road_tangent": tangent,
 		"curvature": absf(signed_curvature),
 		"signed_curvature": signed_curvature,
 		"distance": distance,
@@ -193,6 +195,67 @@ static func _trajectory_sample(
 		"lateral_offset": lateral_offset,
 		"target_speed": target_speed,
 	}
+
+
+static func _recalculate_trajectory_geometry(
+	trajectory: Array[Dictionary]
+) -> void:
+	if trajectory.size() < 2:
+		return
+	var tangents: Array[Vector3] = []
+	for index in trajectory.size():
+		var previous_index := maxi(index - 1, 0)
+		var next_index := mini(index + 1, trajectory.size() - 1)
+		var direction: Vector3 = (
+			trajectory[next_index]["position"]
+			- trajectory[previous_index]["position"]
+		)
+		var fallback: Vector3 = trajectory[index]["road_tangent"]
+		tangents.append(
+			direction.normalized()
+			if direction.length_squared() > MIN_DISTANCE
+			else fallback
+		)
+	for index in trajectory.size():
+		trajectory[index]["tangent"] = tangents[index]
+		if index == 0:
+			trajectory[index]["curvature"] = 0.0
+			trajectory[index]["signed_curvature"] = 0.0
+			continue
+		var position_delta: Vector3 = (
+			trajectory[index]["position"]
+			- trajectory[index - 1]["position"]
+		)
+		var distance_step := maxf(
+			Vector2(position_delta.x, position_delta.z).length(),
+			MIN_DISTANCE
+		)
+		var signed_curvature := _horizontal_signed_curvature(
+			tangents[index - 1],
+			tangents[index],
+			distance_step
+		)
+		trajectory[index]["curvature"] = absf(signed_curvature)
+		trajectory[index]["signed_curvature"] = signed_curvature
+
+
+static func _horizontal_signed_curvature(
+	from: Vector3,
+	to: Vector3,
+	distance: float
+) -> float:
+	var from_flat := Vector3(from.x, 0.0, from.z)
+	var to_flat := Vector3(to.x, 0.0, to.z)
+	if from_flat.length_squared() <= MIN_DISTANCE:
+		return 0.0
+	if to_flat.length_squared() <= MIN_DISTANCE:
+		return 0.0
+	from_flat = from_flat.normalized()
+	to_flat = to_flat.normalized()
+	return atan2(
+		from_flat.cross(to_flat).dot(Vector3.UP),
+		from_flat.dot(to_flat)
+	) / maxf(distance, MIN_DISTANCE)
 
 
 static func _sample_distance(sample: Dictionary, fallback: float) -> float:

@@ -51,7 +51,7 @@ func _ready() -> void:
 	last_pitch = _get_camera_pitch()
 	segment_counter = 0
 	road_path = RoadPathScript.new(path_sample_spacing)
-	road_path.reset(last_position, last_basis.z)
+	road_path.reset(last_position, -last_basis.z)
 	segments.append({
 		"instance": null,
 		"position": last_position,
@@ -71,7 +71,7 @@ func _process(_delta: float) -> void:
 	var current_basis = _get_camera_road_basis()
 	var current_pitch = _get_camera_pitch()
 	var previous_sample_count: int = road_path.get_sample_count()
-	road_path.append_control_point(current_position, current_basis.z)
+	road_path.append_control_point(current_position, -current_basis.z)
 	if road_path.get_sample_count() != previous_sample_count:
 		path_extended.emit(road_path.get_end_distance())
 

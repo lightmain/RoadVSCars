@@ -330,7 +330,7 @@ func test_target_offsets_are_bounded_and_distributed() -> void:
 	assert_int(offsets.size()).is_greater(10)
 
 
-func test_target_offsets_match_starting_side_across_coordinate_spaces() -> void:
+func test_positive_right_offsets_keep_targets_on_the_starting_side() -> void:
 	var variants: Array[Dictionary] = VehicleFleetScript.build_variants(
 		20,
 		12345,
@@ -343,7 +343,7 @@ func test_target_offsets_match_starting_side_across_coordinate_spaces() -> void:
 		var target_lateral_offset: float = variant["target_lateral_offset"]
 		assert_float(
 			spawn_offset.x * target_lateral_offset
-		).is_less(0.0)
+		).is_greater(0.0)
 
 
 func test_safe_target_radius_stays_inside_road_edges() -> void:
