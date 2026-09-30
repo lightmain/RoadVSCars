@@ -209,6 +209,20 @@ func test_curvature_profile_contains_distances_inside_requested_horizon() -> voi
 	)
 
 
+func test_sample_range_keeps_one_context_point_on_each_side() -> void:
+	var path = RoadPathScript.new(2.0)
+	path.reset(Vector3.ZERO, Vector3.BACK)
+	path.append_control_point(Vector3(0.0, 0.0, 10.0), Vector3.BACK)
+
+	var samples: Array = path.get_samples_between(3.0, 7.0)
+
+	assert_int(samples.size()).is_equal(4)
+	assert_float(samples[0]["distance"]).is_equal_approx(2.0, 0.001)
+	assert_float(samples[1]["distance"]).is_equal_approx(4.0, 0.001)
+	assert_float(samples[2]["distance"]).is_equal_approx(6.0, 0.001)
+	assert_float(samples[3]["distance"]).is_equal_approx(8.0, 0.001)
+
+
 func test_pruning_keeps_one_sample_before_requested_distance() -> void:
 	var path = RoadPathScript.new(2.0)
 	path.reset(Vector3.ZERO, Vector3.FORWARD)

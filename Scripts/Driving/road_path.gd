@@ -67,6 +67,36 @@ func get_samples() -> Array:
 	return _samples.duplicate(true)
 
 
+func get_samples_between(
+	from_distance: float,
+	to_distance: float
+) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if _samples.is_empty():
+		return result
+
+	var lower := minf(from_distance, to_distance)
+	var upper := maxf(from_distance, to_distance)
+	var start_index := 0
+	while (
+		start_index < _samples.size()
+		and _samples[start_index]["distance"] < lower
+	):
+		start_index += 1
+	start_index = clampi(start_index - 1, 0, _samples.size() - 1)
+
+	var end_index := start_index
+	while (
+		end_index < _samples.size()
+		and _samples[end_index]["distance"] <= upper
+	):
+		end_index += 1
+	end_index = mini(end_index, _samples.size() - 1)
+	for index in range(start_index, end_index + 1):
+		result.append(_samples[index].duplicate(true))
+	return result
+
+
 func get_sample_count() -> int:
 	return _samples.size()
 

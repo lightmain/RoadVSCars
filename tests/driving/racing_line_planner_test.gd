@@ -162,6 +162,28 @@ func test_incomplete_curve_returns_smoothly_toward_center() -> void:
 		)
 
 
+func test_curve_already_in_progress_keeps_planning_toward_its_exit() -> void:
+	var samples := _samples_for_curvatures([
+		0.1,
+		0.06,
+		0.02,
+		0.0,
+	], 2.0)
+
+	var line: Array = RacingLinePlanner.plan(
+		samples,
+		10.0,
+		1.0,
+		2.0,
+		4.0,
+		10.0
+	)
+
+	assert_float(line.front()["lateral_offset"]).is_equal_approx(4.0, 0.001)
+	assert_float(line[1]["lateral_offset"]).is_less(4.0)
+	assert_float(line[2]["lateral_offset"]).is_less(0.0)
+
+
 func test_planned_samples_follow_the_shared_trajectory_contract() -> void:
 	var samples := _samples_for_curvatures([0.0, 0.0])
 

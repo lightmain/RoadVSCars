@@ -86,8 +86,7 @@ static func _write_complete_curve_offsets(
 
 		var group_end := index - 1
 		if (
-			group_start > 0
-			and group_end < samples.size() - 1
+			group_end < samples.size() - 1
 			and group_end - group_start >= 2
 		):
 			_write_curve_offsets(
