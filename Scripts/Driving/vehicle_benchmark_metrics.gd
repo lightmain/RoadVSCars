@@ -5,12 +5,19 @@ extends RefCounted
 const METRIC_UNITS: Dictionary = {
 	"lateral_error_rms_m": "m",
 	"lateral_error_peak_m": "m",
+	"heading_error_rms_rad": "rad",
+	"heading_error_peak_rad": "rad",
 	"angular_speed_peak_rad_s": "rad/s",
 	"landing_recovery_time_s": "s",
+	"speed_min_mps": "m/s",
+	"speed_p50_mps": "m/s",
+	"duration_s": "s",
 	"physics_step_p50_ms": "ms",
 	"physics_step_p95_ms": "ms",
 	"planning_step_p50_ms": "ms",
 	"planning_step_p95_ms": "ms",
+	"planning_candidate_count_peak": "count",
+	"planning_update_count": "count",
 	"sample_count": "count",
 }
 
@@ -26,7 +33,9 @@ const FAILURE_CATEGORIES: Array[StringName] = [
 const REQUIRED_NUMBER_FIELDS: Array[StringName] = [
 	&"time_s",
 	&"lateral_error_m",
+	&"heading_error_rad",
 	&"angular_speed_rad_s",
+	&"speed_mps",
 	&"physics_step_ms",
 ]
 
@@ -44,22 +53,30 @@ static func summarize(
 	samples: Array,
 	failure_events: Array = []
 ) -> Dictionary:
-	if samples.is_empty():
-		return _error_result(&"empty_samples", -1, &"")
-
-	var validation := _validate_samples(samples)
-	if not validation["valid"]:
-		return validation
-
 	var failure_validation := _validate_failure_events(failure_events)
 	if not failure_validation["valid"]:
 		return failure_validation
 
+	if samples.is_empty():
+		return _error_result(
+			&"empty_samples",
+			-1,
+			&"",
+			failure_events
+		)
+	var validation := _validate_samples(samples)
+	if not validation["valid"]:
+		return _add_failure_summary(validation, failure_events)
+
 	var lateral_squared_sum: float = 0.0
 	var lateral_peak: float = 0.0
+	var heading_squared_sum: float = 0.0
+	var heading_peak: float = 0.0
 	var angular_speed_peak: float = 0.0
+	var speeds: Array[float] = []
 	var physics_step_times: Array[float] = []
 	var planning_step_times: Array[float] = []
+	var planning_candidate_count_peak: int = 0
 	var landing_time: float = -1.0
 	var landing_recovery_time: float = -1.0
 	var was_airborne: bool = false
@@ -67,16 +84,25 @@ static func summarize(
 	for sample_value in samples:
 		var sample := sample_value as Dictionary
 		var lateral_error: float = float(sample["lateral_error_m"])
+		var heading_error: float = float(sample["heading_error_rad"])
 		var angular_speed: float = float(sample["angular_speed_rad_s"])
 		var is_airborne: bool = sample["airborne"]
 		var is_stable: bool = sample["stable"]
 
 		lateral_squared_sum += lateral_error * lateral_error
 		lateral_peak = maxf(lateral_peak, absf(lateral_error))
+		heading_squared_sum += heading_error * heading_error
+		heading_peak = maxf(heading_peak, absf(heading_error))
 		angular_speed_peak = maxf(angular_speed_peak, angular_speed)
+		speeds.append(float(sample["speed_mps"]))
 		physics_step_times.append(float(sample["physics_step_ms"]))
 		if sample.has("planning_step_ms"):
 			planning_step_times.append(float(sample["planning_step_ms"]))
+		if sample.has("planning_candidate_count"):
+			planning_candidate_count_peak = maxi(
+				planning_candidate_count_peak,
+				int(sample["planning_candidate_count"])
+			)
 
 		if landing_time < 0.0 and was_airborne and not is_airborne:
 			landing_time = float(sample["time_s"])
@@ -94,20 +120,26 @@ static func summarize(
 			lateral_squared_sum / float(samples.size())
 		),
 		"lateral_error_peak_m": lateral_peak,
+		"heading_error_rms_rad": sqrt(
+			heading_squared_sum / float(samples.size())
+		),
+		"heading_error_peak_rad": heading_peak,
 		"angular_speed_peak_rad_s": angular_speed_peak,
 		"landing_recovery_time_s": landing_recovery_time,
+		"speed_min_mps": _minimum(speeds),
+		"speed_p50_mps": _percentile(speeds, 0.50),
+		"duration_s": (
+			float(samples.back()["time_s"])
+			- float(samples.front()["time_s"])
+		),
 		"physics_step_p50_ms": _percentile(physics_step_times, 0.50),
 		"physics_step_p95_ms": _percentile(physics_step_times, 0.95),
 		"planning_step_p50_ms": _percentile(planning_step_times, 0.50),
 		"planning_step_p95_ms": _percentile(planning_step_times, 0.95),
+		"planning_candidate_count_peak": planning_candidate_count_peak,
+		"planning_update_count": planning_step_times.size(),
 		"sample_count": samples.size(),
 	}
-	var failure_counts := _empty_failure_counts()
-	for event_value in failure_events:
-		var event := event_value as Dictionary
-		var category := classify_failure(StringName(event["reason"]))
-		failure_counts[category] = int(failure_counts[category]) + 1
-
 	return {
 		"valid": true,
 		"error_code": "",
@@ -116,7 +148,7 @@ static func summarize(
 		"metrics": metrics,
 		"metric_units": metric_units(),
 		"failure_count": failure_events.size(),
-		"failures": failure_counts,
+		"failures": _failure_counts(failure_events),
 	}
 
 
@@ -163,6 +195,8 @@ static func _validate_samples(samples: Array) -> Dictionary:
 				index,
 				&"angular_speed_rad_s"
 			)
+		if float(sample["speed_mps"]) < 0.0:
+			return _error_result(&"invalid_sample", index, &"speed_mps")
 		if float(sample["physics_step_ms"]) < 0.0:
 			return _error_result(&"invalid_sample", index, &"physics_step_ms")
 		if sample.has("planning_step_ms"):
@@ -177,6 +211,16 @@ static func _validate_samples(samples: Array) -> Dictionary:
 					&"invalid_sample",
 					index,
 					&"planning_step_ms"
+				)
+		if sample.has("planning_candidate_count"):
+			if (
+				not _is_finite_number(sample["planning_candidate_count"])
+				or int(sample["planning_candidate_count"]) < 0
+			):
+				return _error_result(
+					&"invalid_sample",
+					index,
+					&"planning_candidate_count"
 				)
 		previous_time = time_s
 
@@ -222,6 +266,15 @@ static func _percentile(values: Array[float], ratio: float) -> float:
 	)
 
 
+static func _minimum(values: Array[float]) -> float:
+	if values.is_empty():
+		return -1.0
+	var result: float = values.front()
+	for value in values:
+		result = minf(result, value)
+	return result
+
+
 static func _empty_failure_counts() -> Dictionary:
 	var counts: Dictionary = {}
 	for category in FAILURE_CATEGORIES:
@@ -229,10 +282,29 @@ static func _empty_failure_counts() -> Dictionary:
 	return counts
 
 
+static func _failure_counts(failure_events: Array) -> Dictionary:
+	var counts := _empty_failure_counts()
+	for event_value in failure_events:
+		var event := event_value as Dictionary
+		var category := classify_failure(StringName(event["reason"]))
+		counts[category] = int(counts[category]) + 1
+	return counts
+
+
+static func _add_failure_summary(
+	result: Dictionary,
+	failure_events: Array
+) -> Dictionary:
+	result["failure_count"] = failure_events.size()
+	result["failures"] = _failure_counts(failure_events)
+	return result
+
+
 static func _error_result(
 	error_code: StringName,
 	sample_index: int,
-	field: StringName
+	field: StringName,
+	failure_events: Array = []
 ) -> Dictionary:
 	return {
 		"valid": false,
@@ -241,6 +313,6 @@ static func _error_result(
 		"field": String(field),
 		"metrics": {},
 		"metric_units": metric_units(),
-		"failure_count": 0,
-		"failures": _empty_failure_counts(),
+		"failure_count": failure_events.size(),
+		"failures": _failure_counts(failure_events),
 	}

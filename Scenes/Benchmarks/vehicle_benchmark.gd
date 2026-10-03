@@ -2,6 +2,12 @@ class_name VehicleBenchmarkRunner
 extends Node3D
 
 const LevelScene = preload("res://Scenes/Levels/level.tscn")
+const BasicVehicleScene = preload(
+	"res://Scenes/Entities/BasicVehicle.tscn"
+)
+const ArcadeVehicleV2Scene = preload(
+	"res://Scenes/Entities/ArcadeVehicleV2.tscn"
+)
 const Metrics = preload(
 	"res://Scripts/Driving/vehicle_benchmark_metrics.gd"
 )
@@ -21,6 +27,17 @@ const WHEEL_PATHS: Array[NodePath] = [
 	^"FrontRight",
 	^"BackLeft",
 	^"BackRight",
+	^"RearLeft",
+	^"RearRight",
+]
+const VEHICLE_IDS: Array[String] = [
+	"basic",
+	"arcade_v2",
+]
+const CONTROLLER_IDS: Array[String] = [
+	"pure_pursuit",
+	"feedforward_feedback",
+	"mpc",
 ]
 
 @export var auto_start: bool = true
@@ -30,10 +47,13 @@ var _scenario: Dictionary
 var _level: Node3D
 var _dynamic_road: DynamicRoad
 var _road_camera: RoadBuilderCamera
-var _vehicle: BasicVehicle
+var _vehicle: RigidBody3D
+var _vehicle_ai: BasicAI
+var _run_configuration_metadata: Dictionary = {}
 var _samples: Array[Dictionary] = []
 var _failures: Array[Dictionary] = []
 var _elapsed_s: float = 0.0
+var _measurement_sample_limit: int = 0
 var _road_distance_m: float = 0.0
 var _projection_hint: int = 0
 var _vehicle_alive: bool = false
@@ -52,6 +72,10 @@ func _ready() -> void:
 		int(_options["seed"])
 	)
 	_options["seed"] = _scenario["seed"]
+	_measurement_sample_limit = measurement_sample_limit(
+		_scenario,
+		Engine.physics_ticks_per_second
+	)
 	_initialize_level()
 
 
@@ -108,7 +132,11 @@ func _physics_process(delta: float) -> void:
 		return
 
 	if _elapsed_s >= float(_scenario["warmup_s"]):
-		_samples.append(sample)
+		if _samples.size() < _measurement_sample_limit:
+			_samples.append(sample)
+		if _samples.size() >= _measurement_sample_limit:
+			_finalize(&"completed")
+			return
 
 	var reason := Scenarios.end_reason(
 		_scenario,
@@ -116,6 +144,8 @@ func _physics_process(delta: float) -> void:
 		_vehicle_alive
 	)
 	if not reason.is_empty():
+		if reason == &"completed":
+			return
 		if reason == &"scenario_timeout":
 			_failures.append({
 				"reason": "scenario_timeout",
@@ -137,6 +167,9 @@ func _initialize_level() -> void:
 	fleet.target_random_seed = int(_scenario["seed"])
 	fleet.target_lateral_radius = 0.0
 	fleet.target_longitudinal_radius = 0.0
+	fleet.vehicle_scene = vehicle_scene_for_id(
+		String(_options["vehicle"])
+	)
 	_road_camera.mouse_input_enabled = false
 	_road_camera.backward_speed_start = float(_scenario["target_speed_mps"])
 	_road_camera.backward_speed_max = float(_scenario["target_speed_mps"])
@@ -148,19 +181,30 @@ func _initialize_level() -> void:
 	_road_camera.set_process(false)
 	_dynamic_road.set_process(false)
 	_road_camera.backward_speed = float(_scenario["target_speed_mps"])
-	_vehicle = fleet.primary_vehicle as BasicVehicle
+	_vehicle = fleet.primary_vehicle as RigidBody3D
 	if not is_instance_valid(_vehicle):
 		push_error("VehicleBenchmarkRunner: benchmark vehicle was not created.")
 		_vehicle_alive = false
 		return
+	_vehicle_ai = _vehicle.get_node_or_null("BasicAI") as BasicAI
+	if not is_instance_valid(_vehicle_ai):
+		push_error("VehicleBenchmarkRunner: benchmark vehicle has no BasicAI.")
+		_vehicle_alive = false
+		return
+	configure_ai(_vehicle_ai, _options)
+	_run_configuration_metadata = actual_comparison_metadata(
+		_vehicle,
+		_vehicle_ai
+	)
 	_vehicle_alive = true
 	_vehicle.tree_exiting.connect(_on_vehicle_tree_exiting)
 	_vehicle.position = Vector3(0.0, 0.7, 15.0)
 	_vehicle.rotation = Vector3.ZERO
 	_vehicle.linear_velocity = Vector3.ZERO
 	_vehicle.angular_velocity = Vector3.ZERO
-	_vehicle.interface_enabled = false
-	_vehicle.log_maximum_deceleration = false
+	_vehicle.set(&"interface_enabled", false)
+	if _vehicle is BasicVehicle:
+		(_vehicle as BasicVehicle).log_maximum_deceleration = false
 	_build_initial_road(float(_scenario["initial_road_ahead_m"]))
 
 
@@ -185,16 +229,7 @@ func _advance_road(distance_m: float) -> void:
 
 
 func _set_road_camera_pose(pose: Dictionary) -> void:
-	var road_position: Vector3 = pose["position"]
-	var tangent: Vector3 = pose["tangent"]
-	var horizontal := Vector3(tangent.x, 0.0, tangent.z).normalized()
-	var right := Vector3(-horizontal.z, 0.0, horizontal.x)
-	var camera_forward := -tangent.normalized()
-	var camera_up := camera_forward.cross(right).normalized()
-	_road_camera.global_transform = Transform3D(
-		Basis(right, camera_up, camera_forward).orthonormalized(),
-		road_position + Vector3.UP * 5.0
-	)
+	_road_camera.global_transform = camera_transform_for_road_pose(pose)
 
 
 func _capture_sample() -> Dictionary:
@@ -229,25 +264,11 @@ func _capture_sample() -> Dictionary:
 		Vector3.UP
 	)
 	var euler := _vehicle.global_basis.get_euler()
-	var grounded_wheels := 0
-	var suspension_compression: Array[float] = []
-	for wheel_path in WHEEL_PATHS:
-		var wheel := _vehicle.get_node(wheel_path) as VehicleWheel3D
-		if wheel.is_in_contact():
-			grounded_wheels += 1
-			var distance_to_contact := absf(
-				(wheel.get_contact_point() - wheel.global_position).dot(
-					-_vehicle.global_basis.y.normalized()
-				)
-			)
-			suspension_compression.append(clampf(
-				wheel.wheel_rest_length + wheel.wheel_radius
-					- distance_to_contact,
-				0.0,
-				wheel.suspension_travel
-			))
-		else:
-			suspension_compression.append(0.0)
+	var wheel_state := _capture_wheel_state()
+	var grounded_wheels: int = wheel_state["grounded_wheels"]
+	var suspension_compression: Array = wheel_state[
+		"suspension_compression_m"
+	]
 
 	var is_airborne := grounded_wheels == 0
 	var is_stable := (
@@ -262,8 +283,8 @@ func _capture_sample() -> Dictionary:
 	var physics_step_ms := float(Performance.get_monitor(
 		Performance.TIME_PHYSICS_PROCESS
 	)) * 1000.0
-
-	return {
+	var command := _vehicle_ai.get_last_control_command()
+	var sample := {
 		"time_s": _elapsed_s,
 		"position_m": _vector_to_array(_vehicle.global_position),
 		"speed_mps": _vehicle.linear_velocity.length(),
@@ -277,26 +298,51 @@ func _capture_sample() -> Dictionary:
 		"pitch_rad": euler.x,
 		"grounded_wheels": grounded_wheels,
 		"suspension_compression_m": suspension_compression,
-		"steering": clampf(
-			-_vehicle.steering / maxf(_vehicle.MAX_STEER, 0.0001),
-			-1.0,
-			1.0
-		),
-		"throttle": clampf(
-			_vehicle.engine_force / maxf(_vehicle.ENGINE_POWER, 0.0001),
-			0.0,
-			1.0
-		),
-		"brake": clampf(
-			_vehicle.brake / maxf(_vehicle.BRAKE_POWER, 0.0001),
-			0.0,
-			1.0
-		),
+		"steering": clampf(float(command.get("steering", 0.0)), -1.0, 1.0),
+		"throttle": clampf(float(command.get("throttle", 0.0)), 0.0, 1.0),
+		"brake": clampf(float(command.get("brake", 0.0)), 0.0, 1.0),
 		"path_distance_m": float(projection["distance"]),
 		"lateral_error_m": lateral_error,
 		"physics_step_ms": maxf(physics_step_ms, 0.0),
 		"airborne": is_airborne,
 		"stable": is_stable,
+	}
+	sample.merge(command_diagnostics(command))
+	return sample
+
+
+func _capture_wheel_state() -> Dictionary:
+	var grounded_wheels := 0
+	var suspension_compression: Array[float] = []
+	for wheel_path in WHEEL_PATHS:
+		var wheel := _vehicle.get_node_or_null(wheel_path)
+		if wheel is VehicleWheel3D:
+			var native_wheel := wheel as VehicleWheel3D
+			if native_wheel.is_in_contact():
+				grounded_wheels += 1
+				var distance_to_contact := absf(
+					(
+						native_wheel.get_contact_point()
+						- native_wheel.global_position
+					).dot(-_vehicle.global_basis.y.normalized())
+				)
+				suspension_compression.append(clampf(
+					native_wheel.wheel_rest_length
+						+ native_wheel.wheel_radius
+						- distance_to_contact,
+					0.0,
+					native_wheel.suspension_travel
+				))
+			else:
+				suspension_compression.append(0.0)
+		elif wheel is ArcadeWheelProbe:
+			var probe := wheel as ArcadeWheelProbe
+			if probe.grounded:
+				grounded_wheels += 1
+			suspension_compression.append(probe.suspension_compression_m)
+	return {
+		"grounded_wheels": grounded_wheels,
+		"suspension_compression_m": suspension_compression,
 	}
 
 
@@ -324,7 +370,10 @@ func _finalize(reason: StringName) -> void:
 	var path := output_path(
 		_scenario,
 		String(_options["label"]),
-		int(_options["run"])
+		int(_options["run"]),
+		String(_options["controller"]),
+		String(_options["vehicle"]),
+		bool(_options["racing_line"])
 	)
 	var write_error := write_result(path, result)
 	if write_error == OK:
@@ -338,17 +387,20 @@ func _finalize(reason: StringName) -> void:
 
 
 func _runtime_metadata() -> Dictionary:
-	return {
+	var runtime := {
 		"commit": _git_commit(),
 		"engine": Engine.get_version_info()["string"],
 		"platform": OS.get_name(),
 		"physics_ticks_per_second": Engine.physics_ticks_per_second,
-		"controller": "pure_pursuit",
-		"vehicle_implementation": "BasicVehicle",
-		"profile": "legacy_inline",
+		"working_tree_state": _git_worktree_state(),
 		"run": int(_options["run"]),
 		"label": String(_options["label"]),
 	}
+	if _run_configuration_metadata.is_empty():
+		runtime.merge(comparison_metadata(_options))
+	else:
+		runtime.merge(_run_configuration_metadata)
+	return runtime
 
 
 func _git_commit() -> String:
@@ -364,6 +416,29 @@ func _git_commit() -> String:
 	return String(output.front()).strip_edges()
 
 
+func _git_worktree_state() -> String:
+	var output: Array = []
+	var exit_code := OS.execute(
+		"git",
+		PackedStringArray(["status", "--porcelain"]),
+		output,
+		true
+	)
+	return classify_worktree_state(exit_code, output)
+
+
+static func classify_worktree_state(
+	exit_code: int,
+	output: Array
+) -> String:
+	if exit_code != 0:
+		return "unknown"
+	for chunk in output:
+		if not String(chunk).strip_edges().is_empty():
+			return "dirty"
+	return "clean"
+
+
 func _on_vehicle_tree_exiting() -> void:
 	_vehicle_alive = false
 
@@ -374,6 +449,9 @@ static func parse_options(arguments: PackedStringArray) -> Dictionary:
 		"seed": 0,
 		"run": 1,
 		"label": "working-tree",
+		"vehicle": "basic",
+		"controller": "pure_pursuit",
+		"racing_line": false,
 	}
 	for argument in arguments:
 		if not argument.begins_with("--") or not argument.contains("="):
@@ -390,7 +468,149 @@ static func parse_options(arguments: PackedStringArray) -> Dictionary:
 				options["run"] = maxi(value.to_int(), 1)
 			"label":
 				options["label"] = value.validate_filename()
+			"vehicle":
+				options["vehicle"] = value
+			"controller":
+				options["controller"] = value
+			"racing-line":
+				options["racing_line"] = value.to_lower() in [
+					"1",
+					"true",
+				]
+	if String(options["vehicle"]) not in VEHICLE_IDS:
+		options["vehicle"] = "basic"
+	if String(options["controller"]) not in CONTROLLER_IDS:
+		options["controller"] = "pure_pursuit"
 	return options
+
+
+static func configure_ai(ai: BasicAI, options: Dictionary) -> void:
+	if not ai:
+		return
+	match String(options.get("controller", "pure_pursuit")):
+		"feedforward_feedback":
+			ai.controller_mode = BasicAI.CONTROLLER_FEEDFORWARD_FEEDBACK
+		"mpc":
+			ai.controller_mode = BasicAI.CONTROLLER_MPC
+		_:
+			ai.controller_mode = BasicAI.CONTROLLER_PURE_PURSUIT
+	ai.racing_line_enabled = bool(options.get("racing_line", false))
+	ai.command_diagnostics_enabled = true
+
+
+static func vehicle_scene_for_id(vehicle_id: String) -> PackedScene:
+	if vehicle_id == "arcade_v2":
+		return ArcadeVehicleV2Scene
+	return BasicVehicleScene
+
+
+static func camera_transform_for_road_pose(pose: Dictionary) -> Transform3D:
+	var road_position: Vector3 = pose.get("position", Vector3.ZERO)
+	var camera_forward: Vector3 = pose.get("tangent", Vector3.BACK)
+	if camera_forward.length_squared() <= 0.0001:
+		camera_forward = Vector3.BACK
+	camera_forward = camera_forward.normalized()
+	var horizontal := Vector3(
+		camera_forward.x,
+		0.0,
+		camera_forward.z
+	).normalized()
+	var right := Vector3(horizontal.z, 0.0, -horizontal.x)
+	if right.length_squared() <= 0.0001:
+		right = Vector3.RIGHT
+	var camera_up := camera_forward.cross(right).normalized()
+	return Transform3D(
+		Basis(right, camera_up, camera_forward).orthonormalized(),
+		road_position + Vector3.UP * 5.0
+	)
+
+
+static func comparison_metadata(options: Dictionary) -> Dictionary:
+	var vehicle_id := String(options.get("vehicle", "basic"))
+	var profile_path := (
+		"res://Resources/Vehicles/trackmania_balanced.tres"
+		if vehicle_id == "arcade_v2"
+		else ""
+	)
+	return {
+		"controller": String(
+			options.get("controller", "pure_pursuit")
+		),
+		"racing_line": bool(options.get("racing_line", false)),
+		"vehicle_implementation": (
+			"ArcadeVehicleV2" if vehicle_id == "arcade_v2"
+			else "BasicVehicle"
+		),
+		"profile": (
+			"trackmania_balanced" if vehicle_id == "arcade_v2"
+			else "legacy_inline"
+		),
+		"profile_resource_path": profile_path,
+		"profile_sha256": _file_sha256(profile_path),
+	}
+
+
+static func actual_comparison_metadata(
+	vehicle: RigidBody3D,
+	ai: BasicAI
+) -> Dictionary:
+	if not is_instance_valid(vehicle) or not is_instance_valid(ai):
+		return {}
+
+	var vehicle_implementation := vehicle.get_class()
+	var profile_name := "legacy_inline"
+	var profile_path := ""
+	if vehicle is ArcadeVehicleV2:
+		vehicle_implementation = "ArcadeVehicleV2"
+		var profile := (vehicle as ArcadeVehicleV2).profile
+		if profile:
+			profile_path = profile.resource_path
+			profile_name = (
+				profile_path.get_file().get_basename()
+				if not profile_path.is_empty()
+				else profile.resource_name
+			)
+	elif vehicle is BasicVehicle:
+		vehicle_implementation = "BasicVehicle"
+
+	return {
+		"controller": String(ai.get_controller_id()),
+		"racing_line": ai.racing_line_enabled,
+		"vehicle_implementation": vehicle_implementation,
+		"vehicle_scene_path": vehicle.scene_file_path,
+		"profile": profile_name,
+		"profile_resource_path": profile_path,
+		"profile_sha256": _file_sha256(profile_path),
+	}
+
+
+static func _file_sha256(path: String) -> String:
+	if path.is_empty() or not FileAccess.file_exists(path):
+		return ""
+	return FileAccess.get_sha256(path)
+
+
+static func command_diagnostics(command: Dictionary) -> Dictionary:
+	if not bool(command.get("planned", false)):
+		return {}
+	return {
+		"planning_step_ms": (
+			maxf(float(command.get("planning_time_usec", 0)), 0.0)
+			/ 1000.0
+		),
+		"planning_candidate_count": maxi(
+			int(command.get("candidate_count", 0)),
+			0
+		),
+		"planning_prediction_steps": maxi(
+			int(command.get("prediction_steps", 0)),
+			0
+		),
+		"planning_trajectory_point_count": maxi(
+			int(command.get("trajectory_point_count", 0)),
+			0
+		),
+	}
 
 
 static func build_metadata(
@@ -407,8 +627,17 @@ static func build_metadata(
 			runtime["physics_ticks_per_second"]
 		),
 		"controller": String(runtime["controller"]),
+		"racing_line": bool(runtime.get("racing_line", false)),
 		"vehicle_implementation": String(runtime["vehicle_implementation"]),
+		"vehicle_scene_path": String(runtime.get("vehicle_scene_path", "")),
 		"profile": String(runtime["profile"]),
+		"profile_resource_path": String(
+			runtime.get("profile_resource_path", "")
+		),
+		"profile_sha256": String(runtime.get("profile_sha256", "")),
+		"working_tree_state": String(
+			runtime.get("working_tree_state", "unknown")
+		),
 		"run": int(runtime["run"]),
 		"label": String(runtime["label"]),
 	}
@@ -417,14 +646,25 @@ static func build_metadata(
 static func output_path(
 	scenario: Dictionary,
 	label: String,
-	run_number: int
+	run_number: int,
+	controller_id: String = "",
+	vehicle_id: String = "",
+	racing_line: bool = false
 ) -> String:
+	var configuration := ""
+	if not controller_id.is_empty() and not vehicle_id.is_empty():
+		configuration = "__%s__%s__%s" % [
+			vehicle_id.validate_filename(),
+			controller_id.validate_filename(),
+			"racing-line" if racing_line else "center-line",
+		]
 	return (
-		"%s/%s__%s__seed-%d__run-%02d.json"
+		"%s/%s__%s%s__seed-%d__run-%02d.json"
 		% [
 			BENCHMARK_DIRECTORY,
 			label.validate_filename(),
 			String(scenario["id"]),
+			configuration,
 			int(scenario["seed"]),
 			maxi(run_number, 1),
 		]
@@ -435,6 +675,19 @@ static func road_segment_limit(scenario: Dictionary) -> int:
 	if StringName(scenario.get("id", "")) == &"dynamic_road_long_run":
 		return LONG_RUN_ROAD_SEGMENT_LIMIT
 	return DEFAULT_ROAD_SEGMENT_LIMIT
+
+
+static func measurement_sample_limit(
+	scenario: Dictionary,
+	physics_ticks_per_second: int
+) -> int:
+	return maxi(
+		int(round(
+			maxf(float(scenario.get("measurement_s", 0.0)), 0.0)
+			* float(maxi(physics_ticks_per_second, 1))
+		)),
+		0
+	)
 
 
 static func write_result(path: String, result: Dictionary) -> Error:

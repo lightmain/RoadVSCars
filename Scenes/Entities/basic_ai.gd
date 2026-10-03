@@ -80,6 +80,8 @@ var _feedforward_feedback_controller = (
 	FeedforwardFeedbackControllerScript.new()
 )
 var _mpc_controller = MpcPathControllerScript.new()
+var command_diagnostics_enabled: bool = false
+var _last_control_command: Dictionary = {}
 
 
 func _ready() -> void:
@@ -91,20 +93,20 @@ func _ready() -> void:
 func get_control(delta: float) -> Dictionary:
 	var neutral := _neutral_control()
 	if not vehicle:
-		return neutral
+		return _record_command(neutral)
 	var dynamic_road := vehicle.get(&"dynamic_road") as DynamicRoad
 	if not dynamic_road:
-		return neutral
+		return _record_command(neutral)
 
 	var path: RefCounted = dynamic_road.get_road_path()
 	if not path or path.get_sample_count() < 2:
 		_reset_speed_controller()
-		return neutral
+		return _record_command(neutral)
 
 	var projection: Dictionary = path.project(vehicle.global_position, _path_index)
 	if not projection["valid"]:
 		_reset_speed_controller()
-		return neutral
+		return _record_command(neutral)
 
 	_path_distance = maxf(_path_distance, projection["distance"])
 	_path_index = maxi(_path_index, projection["segment_index"])
@@ -133,7 +135,7 @@ func get_control(delta: float) -> Dictionary:
 	)
 	if target.is_empty():
 		_reset_speed_controller()
-		return neutral
+		return _record_command(neutral)
 
 	var local_target := vehicle.to_local(target["position"])
 	var recovery := VehicleControlMath.heading_recovery_control(
@@ -203,11 +205,21 @@ func get_control(delta: float) -> Dictionary:
 	if _heading_recovery_active:
 		command["steering"] = recovery["steering"]
 	command["planned_lateral_offset"] = line_offset
-	return command
+	return _record_command(command)
 
 
 func get_controller_id() -> StringName:
 	return _selected_controller().controller_id()
+
+
+func get_last_control_command() -> Dictionary:
+	return _last_control_command.duplicate(true)
+
+
+func _record_command(command: Dictionary) -> Dictionary:
+	if command_diagnostics_enabled:
+		_last_control_command = command.duplicate(true)
+	return command
 
 
 func _build_trajectory(
